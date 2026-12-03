@@ -100,9 +100,15 @@ if [ -n "${OPENAI_API_KEY:-}" ]; then set_env "OPENAI_API_KEY" "$OPENAI_API_KEY"
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then set_env "ANTHROPIC_API_KEY" "$ANTHROPIC_API_KEY"; fi
 if [ -n "${JARVIS_AUTH_TOKEN:-}" ]; then set_env "JARVIS_AUTH_TOKEN" "$JARVIS_AUTH_TOKEN"; fi
 
-echo "==> Building and starting JARVIS container..."
-sudo docker compose down --remove-orphans || true
-sudo docker compose up -d --build
+echo "==> Building and starting JARVIS container (using legacy Docker builder; no buildx plugin required)..."
+sudo DOCKER_BUILDKIT=0 docker build -t jarvis-assistant:latest .
+sudo docker rm -f jarvis >/dev/null 2>&1 || true
+sudo docker run -d \
+  --name jarvis \
+  --restart unless-stopped \
+  -p "${PORT}:${PORT}" \
+  --env-file .env \
+  jarvis-assistant:latest
 
 echo "==> Configuring Nginx reverse proxy for ${DOMAIN}..."
 NGINX_CONF_CONTENT="map \$http_upgrade \$connection_upgrade {
@@ -187,5 +193,5 @@ for i in $(seq 1 20); do
   sleep 1
 done
 
-echo "Health check failed; check container logs with: sudo docker compose logs -f" >&2
+echo "Health check failed; check container logs with: sudo docker logs -f jarvis" >&2
 exit 1
