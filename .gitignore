@@ -89,3 +89,10 @@ dist
 
 # Output previously seen elsewhere
 .session
+
+# Python testing environment
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+

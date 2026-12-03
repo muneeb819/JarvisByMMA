@@ -13,10 +13,14 @@ interface UseJarvisReturn {
   disconnect: () => void;
   sendCommand: (command: VoiceCommand) => void;
   updateConfig: (config: Partial<JarvisConfig>) => void;
+  sendPing: () => boolean;
   isConnected: boolean;
 }
 
-const WS_URL = `ws://${window.location.hostname}:3001`;
+function getWebSocketUrl(): string {
+  const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${protocol}//${window.location.host}/ws`;
+}
 
 export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
   const { onTranscript, onResponse, onStatus } = options;
@@ -30,7 +34,6 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
   const connectingRef = useRef(false);
   const callbacksRef = useRef({ onTranscript, onResponse, onStatus });
 
-  // Keep callbacks ref updated
   useEffect(() => {
     callbacksRef.current = { onTranscript, onResponse, onStatus };
   }, [onTranscript, onResponse, onStatus]);
@@ -41,88 +44,93 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
     callbacksRef.current.onStatus?.(newStatus);
   }, []);
 
-  const doConnect = useCallback((config: JarvisConfig) => {
-    if (connectingRef.current) return;
-    if (wsRef.current?.readyState === WebSocket.OPEN || wsRef.current?.readyState === WebSocket.CONNECTING) {
-      return;
-    }
-    
-    connectingRef.current = true;
-    configRef.current = config;
-    shouldReconnectRef.current = true;
-    reconnectAttemptsRef.current = 0;
-    updateStatus('connecting');
-
-    const ws = new WebSocket(WS_URL);
-    wsRef.current = ws;
-
-    ws.onopen = () => {
-      connectingRef.current = false;
-      if (!mountedRef.current || !shouldReconnectRef.current) {
-        ws.close();
+  const doConnect = useCallback(
+    (config: JarvisConfig) => {
+      if (connectingRef.current) return;
+      if (wsRef.current?.readyState === WebSocket.OPEN || wsRef.current?.readyState === WebSocket.CONNECTING) {
         return;
       }
-      console.log('Connected to JARVIS server');
-      updateStatus('connected');
-      reconnectAttemptsRef.current = 0;
-      
-      ws.send(JSON.stringify({
-        type: 'config',
-        payload: config
-      }));
-    };
 
-    ws.onmessage = (event) => {
-      if (!mountedRef.current) return;
-      try {
-        const message: ServerMessage = JSON.parse(event.data);
-        const { onTranscript, onResponse } = callbacksRef.current;
-        switch (message.type) {
-          case 'transcript':
-            onTranscript?.(message.payload as VoiceCommand);
-            break;
-          case 'response':
-            onResponse?.(message.payload as AssistantResponse);
-            break;
-          case 'error':
-            console.error('Server error:', message.payload);
-            break;
+      connectingRef.current = true;
+      configRef.current = config;
+      shouldReconnectRef.current = true;
+      updateStatus('connecting');
+
+      const ws = new WebSocket(getWebSocketUrl());
+      wsRef.current = ws;
+
+      ws.onopen = () => {
+        connectingRef.current = false;
+        if (!mountedRef.current || !shouldReconnectRef.current) {
+          ws.close();
+          return;
         }
-      } catch (e) {
-        console.error('Failed to parse server message:', e);
-      }
-    };
+        reconnectAttemptsRef.current = 0;
+        updateStatus('connected');
 
-    ws.onclose = () => {
-      connectingRef.current = false;
-      if (!mountedRef.current) return;
-      console.log('Disconnected from JARVIS server');
-      updateStatus('disconnected');
-      
-      if (shouldReconnectRef.current && mountedRef.current) {
-        const delay = Math.min(1000 * Math.pow(2, reconnectAttemptsRef.current), 30000);
-        reconnectAttemptsRef.current += 1;
-        console.log(`Reconnecting in ${delay}ms (attempt ${reconnectAttemptsRef.current})...`);
-        
-        reconnectTimeoutRef.current = setTimeout(() => {
-          if (shouldReconnectRef.current && configRef.current && mountedRef.current && !connectingRef.current) {
-            doConnect(configRef.current);
+        ws.send(
+          JSON.stringify({
+            type: 'config',
+            payload: configRef.current || config
+          })
+        );
+      };
+
+      ws.onmessage = (event) => {
+        if (!mountedRef.current) return;
+        try {
+          const message: ServerMessage = JSON.parse(event.data);
+          const { onTranscript: handleTranscript, onResponse: handleResponse } = callbacksRef.current;
+          switch (message.type) {
+            case 'transcript':
+              handleTranscript?.(message.payload as VoiceCommand);
+              break;
+            case 'response':
+              handleResponse?.(message.payload as AssistantResponse);
+              break;
+            case 'error':
+              console.error('Server error:', message.payload);
+              break;
           }
-        }, delay);
-      }
-    };
+        } catch (e) {
+          console.error('Failed to parse server message:', e);
+        }
+      };
 
-    ws.onerror = () => {
-      connectingRef.current = false;
-      if (!mountedRef.current) return;
-      console.error('WebSocket error');
-      updateStatus('error');
-    };
-  }, [updateStatus]);
+      ws.onclose = () => {
+        connectingRef.current = false;
+        if (!mountedRef.current) return;
+        updateStatus('disconnected');
 
-  const connect = useCallback((config: JarvisConfig) => {
-    doConnect(config);
-  }, [doConnect]);
+        if (shouldReconnectRef.current && mountedRef.current) {
+          const delay = Math.min(1000 * Math.pow(2, reconnectAttemptsRef.current), 30000);
+          reconnectAttemptsRef.current += 1;
+
+          reconnectTimeoutRef.current = setTimeout(() => {
+            if (shouldReconnectRef.current && configRef.current && mountedRef.current && !connectingRef.current) {
+              doConnect(configRef.current);
+            }
+          }, delay);
+        }
+      };
+
+      ws.onerror = () => {
+        connectingRef.current = false;
+        if (!mountedRef.current) return;
+        console.error('WebSocket error');
+        updateStatus('error');
+      };
+    },
+    [updateStatus]
+  );
+
+  const connect = useCallback(
+    (config: JarvisConfig) => {
+      reconnectAttemptsRef.current = 0;
+      doConnect(config);
+    },
+    [doConnect]
+  );
 
   const disconnect = useCallback(() => {
     shouldReconnectRef.current = false;
@@ -139,26 +147,40 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
 
   const sendCommand = useCallback((command: VoiceCommand) => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'command',
-        payload: command
-      }));
+      wsRef.current.send(
+        JSON.stringify({
+          type: 'command',
+          payload: command
+        })
+      );
     }
   }, []);
 
-  const updateConfig = useCallback((newConfig: Partial<JarvisConfig>) => {
-    const mergedConfig = { ...configRef.current, ...newConfig } as JarvisConfig;
-    configRef.current = mergedConfig;
+  const sendPing = useCallback((): boolean => {
     if (wsRef.current?.readyState === WebSocket.OPEN) {
-      wsRef.current.send(JSON.stringify({
-        type: 'config',
-        payload: newConfig
-      }));
-    } else {
-      // Not connected - reconnect with new config
-      doConnect(mergedConfig);
+      wsRef.current.send(JSON.stringify({ type: 'ping', payload: {} }));
+      return true;
     }
-  }, [doConnect]);
+    return false;
+  }, []);
+
+  const updateConfig = useCallback(
+    (newConfig: Partial<JarvisConfig>) => {
+      const mergedConfig = { ...configRef.current, ...newConfig } as JarvisConfig;
+      configRef.current = mergedConfig;
+      if (wsRef.current?.readyState === WebSocket.OPEN) {
+        wsRef.current.send(
+          JSON.stringify({
+            type: 'config',
+            payload: newConfig
+          })
+        );
+      } else {
+        doConnect(mergedConfig);
+      }
+    },
+    [doConnect]
+  );
 
   useEffect(() => {
     mountedRef.current = true;
@@ -181,6 +203,7 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
     disconnect,
     sendCommand,
     updateConfig,
+    sendPing,
     isConnected: status === 'connected'
   };
 }

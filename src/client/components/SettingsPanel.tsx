@@ -5,48 +5,84 @@ interface SettingsPanelProps {
   config: JarvisConfig;
   onChange: (config: Partial<JarvisConfig>) => void;
   onClose: () => void;
+  onTestConnection?: () => Promise<{ ok: boolean; message: string }>;
   isConnected: boolean;
 }
 
-export function SettingsPanel({ config, onChange, onClose, isConnected }: SettingsPanelProps) {
+const DEFAULT_MODEL_FOR_PROVIDER: Record<JarvisConfig['llmProvider'], string> = {
+  openai: 'gpt-4-turbo-preview',
+  anthropic: 'claude-3-5-sonnet-20241022',
+  local: 'llama3',
+  custom: 'gpt-4o-mini'
+};
+
+export function SettingsPanel({ config, onChange, onClose, onTestConnection, isConnected }: SettingsPanelProps) {
   const [apiKey, setApiKey] = useState(config.apiKey || '');
   const [showApiKey, setShowApiKey] = useState(false);
+  const [testStatus, setTestStatus] = useState<string | null>(null);
 
   useEffect(() => {
     setApiKey(config.apiKey || '');
   }, [config.apiKey]);
 
-  const handleChange = useCallback((key: keyof JarvisConfig, value: unknown) => {
-    onChange({ ...config, [key]: value });
-  }, [config, onChange]);
+  const handleFieldChange = useCallback(
+    (key: keyof JarvisConfig, value: unknown) => {
+      onChange({ [key]: value } as Partial<JarvisConfig>);
+    },
+    [onChange]
+  );
 
-  const handleApiKeyChange = useCallback((value: string) => {
-    setApiKey(value);
-    handleChange('apiKey', value);
-  }, [handleChange]);
+  const handleProviderChange = useCallback(
+    (provider: JarvisConfig['llmProvider']) => {
+      onChange({
+        llmProvider: provider,
+        llmModel: DEFAULT_MODEL_FOR_PROVIDER[provider]
+      });
+    },
+    [onChange]
+  );
 
-  const handleSystemPromptChange = useCallback((value: string) => {
-    handleChange('systemPrompt', value);
-  }, [handleChange]);
+  const handleApiKeyChange = useCallback(
+    (value: string) => {
+      setApiKey(value);
+      handleFieldChange('apiKey', value);
+    },
+    [handleFieldChange]
+  );
 
   const toggleApiKeyVisibility = useCallback(() => {
-    setShowApiKey(prev => !prev);
+    setShowApiKey((prev) => !prev);
   }, []);
 
   const testConnection = useCallback(async () => {
-    // Could add a test endpoint call here
-    alert('Connection test would go here');
-  }, []);
+    setTestStatus('Testing...');
+    if (onTestConnection) {
+      const result = await onTestConnection();
+      setTestStatus(result.message);
+      return;
+    }
+    try {
+      const res = await fetch('/health');
+      if (res.ok) {
+        const data = (await res.json()) as { sessions?: number };
+        setTestStatus(`OK (${data.sessions ?? 0} active sessions)`);
+      } else {
+        setTestStatus(`Health check failed (${res.status})`);
+      }
+    } catch {
+      setTestStatus('Connection check failed');
+    }
+  }, [onTestConnection]);
 
   return (
-    <div className="settings-overlay" onClick={onClose}>
+    <div className="settings-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label="JARVIS Settings">
       <div className="settings-panel" onClick={(e) => e.stopPropagation()}>
         <div className="settings-header">
           <h2>JARVIS Settings</h2>
-          <button className="close-btn" onClick={onClose}>
+          <button className="close-btn" onClick={onClose} aria-label="Close settings">
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-              <line x1="18" y1="6" x2="6" y2="18"/>
-              <line x1="6" y1="6" x2="18" y2="18"/>
+              <line x1="18" y1="6" x2="6" y2="18" />
+              <line x1="6" y1="6" x2="18" y2="18" />
             </svg>
           </button>
         </div>
@@ -56,9 +92,9 @@ export function SettingsPanel({ config, onChange, onClose, isConnected }: Settin
             <h3>LLM Provider</h3>
             <div className="setting-row">
               <label>Provider</label>
-              <select 
-                value={config.llmProvider} 
-                onChange={(e) => handleChange('llmProvider', e.target.value)}
+              <select
+                value={config.llmProvider}
+                onChange={(e) => handleProviderChange(e.target.value as JarvisConfig['llmProvider'])}
               >
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
@@ -72,7 +108,7 @@ export function SettingsPanel({ config, onChange, onClose, isConnected }: Settin
               <input
                 type="text"
                 value={config.llmModel}
-                onChange={(e) => handleChange('llmModel', e.target.value)}
+                onChange={(e) => handleFieldChange('llmModel', e.target.value)}
                 placeholder="gpt-4-turbo-preview"
               />
             </div>
@@ -84,30 +120,30 @@ export function SettingsPanel({ config, onChange, onClose, isConnected }: Settin
                   type={showApiKey ? 'text' : 'password'}
                   value={apiKey}
                   onChange={(e) => handleApiKeyChange(e.target.value)}
-                  placeholder={isConnected ? '••••••••' : 'Enter API key'}
+                  placeholder={isConnected ? 'Server .env or enter key' : 'Enter API key'}
                 />
                 <button type="button" className="toggle-visibility" onClick={toggleApiKeyVisibility}>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
-                    <circle cx="12" cy="12" r="3"/>
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
                   </svg>
                 </button>
               </div>
             </div>
 
-            <button className="test-btn" onClick={testConnection} disabled={!isConnected}>
-              Test Connection
-            </button>
+            <div className="setting-actions">
+              <button className="test-btn" onClick={testConnection} disabled={!isConnected}>
+                Test Connection
+              </button>
+              {testStatus && <span className="test-status">{testStatus}</span>}
+            </div>
           </section>
 
           <section className="settings-section">
             <h3>Voice Settings</h3>
             <div className="setting-row">
               <label>Language</label>
-              <select 
-                value={config.language} 
-                onChange={(e) => handleChange('language', e.target.value)}
-              >
+              <select value={config.language} onChange={(e) => handleFieldChange('language', e.target.value)}>
                 <option value="en-US">English (US)</option>
                 <option value="en-GB">English (UK)</option>
                 <option value="es-ES">Spanish</option>
@@ -123,7 +159,7 @@ export function SettingsPanel({ config, onChange, onClose, isConnected }: Settin
               <input
                 type="text"
                 value={config.wakeWord || ''}
-                onChange={(e) => handleChange('wakeWord', e.target.value || undefined)}
+                onChange={(e) => handleFieldChange('wakeWord', e.target.value || undefined)}
                 placeholder="jarvis (optional)"
               />
             </div>
@@ -133,7 +169,7 @@ export function SettingsPanel({ config, onChange, onClose, isConnected }: Settin
               <input
                 type="text"
                 value={config.voice || ''}
-                onChange={(e) => handleChange('voice', e.target.value || undefined)}
+                onChange={(e) => handleFieldChange('voice', e.target.value || undefined)}
                 placeholder="Browser default"
               />
             </div>
@@ -143,7 +179,7 @@ export function SettingsPanel({ config, onChange, onClose, isConnected }: Settin
             <h3>System Prompt</h3>
             <textarea
               value={config.systemPrompt}
-              onChange={(e) => handleSystemPromptChange(e.target.value)}
+              onChange={(e) => handleFieldChange('systemPrompt', e.target.value)}
               rows={8}
               className="system-prompt"
               placeholder="Define JARVIS personality and capabilities..."

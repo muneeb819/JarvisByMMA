@@ -1,0 +1,16 @@
+node_modules/
+dist/
+dist-server/
+dist-client/
+.venv/
+tests/
+__pycache__/
+.pytest_cache/
+.git/
+.env
+.env.*
+!.env.example
+*.log
+npm-debug.log*
+.DS_Store
+REVERSE_ENGINEERING_AND_TEST_REPORT.md
