@@ -1,10 +1,7 @@
 #!/usr/bin/env bash
 # One-shot EC2 deployment script for JARVIS (Ubuntu 22.04/24.04 & Amazon Linux 2023)
 # Usage on your EC2 instance:
-#   REPO_URL="https://github.com/muneeb819/JarvisByMMA.git" \
-#   BRANCH="arena/62485a2e-jarvisbymma" \
-#   OPENAI_API_KEY="sk-..." \
-#   bash deploy-ec2.sh
+#   OPENAI_API_KEY="sk-..." bash deploy-ec2.sh
 
 set -euo pipefail
 
@@ -14,25 +11,38 @@ APP_DIR="${APP_DIR:-/opt/jarvis}"
 DOMAIN="${DOMAIN:-ec2-3-26-177-58.ap-southeast-2.compute.amazonaws.com}"
 PORT="${PORT:-3001}"
 
-echo "==> Detecting OS and installing prerequisites (git, curl, docker, nginx)..."
+echo "==> Detecting OS and installing missing prerequisites (git, curl, docker, nginx)..."
 if command -v apt-get >/dev/null 2>&1; then
   sudo apt-get update -y
-  sudo apt-get install -y git curl ca-certificates nginx
+  APT_PKGS=()
+  command -v git >/dev/null 2>&1 || APT_PKGS+=(git)
+  command -v curl >/dev/null 2>&1 || APT_PKGS+=(curl)
+  command -v nginx >/dev/null 2>&1 || APT_PKGS+=(nginx)
+  APT_PKGS+=(ca-certificates)
+  sudo apt-get install -y "${APT_PKGS[@]}"
+
   if ! command -v docker >/dev/null 2>&1; then
     curl -fsSL https://get.docker.com | sudo sh
     sudo usermod -aG docker "$USER" || true
   fi
-  if ! docker compose version >/dev/null 2>&1; then
+  if ! sudo docker compose version >/dev/null 2>&1; then
     sudo apt-get install -y docker-compose-plugin || true
   fi
 elif command -v dnf >/dev/null 2>&1; then
-  sudo dnf update -y
-  sudo dnf install -y git curl docker nginx
+  DNF_PKGS=()
+  command -v git >/dev/null 2>&1 || DNF_PKGS+=(git)
+  # Amazon Linux 2023 ships curl-minimal, which conflicts with the full curl package
+  command -v curl >/dev/null 2>&1 || DNF_PKGS+=(curl-minimal)
+  command -v docker >/dev/null 2>&1 || DNF_PKGS+=(docker)
+  command -v nginx >/dev/null 2>&1 || DNF_PKGS+=(nginx)
+  if [ "${#DNF_PKGS[@]}" -gt 0 ]; then
+    sudo dnf install -y "${DNF_PKGS[@]}"
+  fi
   sudo systemctl enable --now docker
   sudo usermod -aG docker "$USER" || true
-  if ! docker compose version >/dev/null 2>&1; then
+  if ! sudo docker compose version >/dev/null 2>&1; then
     sudo mkdir -p /usr/local/lib/docker/cli-plugins
-    sudo curl -SL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)" \
+    sudo curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)" \
       -o /usr/local/lib/docker/cli-plugins/docker-compose
     sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
   fi
@@ -41,15 +51,21 @@ else
   exit 1
 fi
 
-echo "==> Cloning/updating ${REPO_URL} (branch: ${BRANCH}) into ${APP_DIR}..."
+echo "==> Syncing ${REPO_URL} (branch: ${BRANCH}) into ${APP_DIR}..."
 sudo mkdir -p "$APP_DIR"
 sudo chown -R "$USER":"$USER" "$APP_DIR"
 
 if [ -d "${APP_DIR}/.git" ]; then
-  git -C "$APP_DIR" fetch origin
-  git -C "$APP_DIR" checkout "$BRANCH"
-  git -C "$APP_DIR" pull --ff-only origin "$BRANCH"
+  git -C "$APP_DIR" fetch origin "$BRANCH"
+  git -C "$APP_DIR" checkout -B "$BRANCH" "origin/${BRANCH}"
+  git -C "$APP_DIR" reset --hard "origin/${BRANCH}"
 else
+  if [ -n "$(ls -A "$APP_DIR" 2>/dev/null)" ]; then
+    echo "Backing up existing non-git ${APP_DIR} to ${APP_DIR}.bak.$(date +%s)"
+    sudo mv "$APP_DIR" "${APP_DIR}.bak.$(date +%s)"
+    sudo mkdir -p "$APP_DIR"
+    sudo chown -R "$USER":"$USER" "$APP_DIR"
+  fi
   git clone --branch "$BRANCH" "$REPO_URL" "$APP_DIR"
 fi
 
@@ -60,7 +76,6 @@ if [ ! -f .env ]; then
   cp .env.example .env
 fi
 
-# Update/set key variables safely
 set_env() {
   local key="$1" val="$2"
   if grep -q "^${key}=" .env; then
@@ -81,6 +96,7 @@ if [ -n "${ANTHROPIC_API_KEY:-}" ]; then set_env "ANTHROPIC_API_KEY" "$ANTHROPIC
 if [ -n "${JARVIS_AUTH_TOKEN:-}" ]; then set_env "JARVIS_AUTH_TOKEN" "$JARVIS_AUTH_TOKEN"; fi
 
 echo "==> Building and starting JARVIS container..."
+sudo docker compose down --remove-orphans || true
 sudo docker compose up -d --build
 
 echo "==> Configuring Nginx reverse proxy for ${DOMAIN}..."
@@ -90,7 +106,7 @@ NGINX_CONF_CONTENT="map \$http_upgrade \$connection_upgrade {
 }
 
 server {
-    listen 80;
+    listen 80 default_server;
     server_name ${DOMAIN} 3.26.177.58 _;
 
     location /ws {
@@ -118,10 +134,23 @@ server {
 }
 "
 
+# Remove stock default server configs that conflict on port 80 / default_server
+sudo rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
+if [ -f /etc/nginx/nginx.conf ] && grep -q 'default_server' /etc/nginx/nginx.conf; then
+  sudo cp -n /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak || true
+  sudo python3 -c "
+import pathlib, re
+p = pathlib.Path('/etc/nginx/nginx.conf')
+txt = p.read_text()
+# Remove stock server { ... default_server ... } block in nginx.conf if present
+txt2 = re.sub(r'\n\s*server\s*\{[^}]*default_server[\s\S]*?\n\s*\}', '', txt, count=1)
+p.write_text(txt2)
+" 2>/dev/null || true
+fi
+
 if [ -d /etc/nginx/sites-available ]; then
   echo "$NGINX_CONF_CONTENT" | sudo tee /etc/nginx/sites-available/jarvis.conf >/dev/null
   sudo ln -sf /etc/nginx/sites-available/jarvis.conf /etc/nginx/sites-enabled/jarvis.conf
-  sudo rm -f /etc/nginx/sites-enabled/default
 else
   echo "$NGINX_CONF_CONTENT" | sudo tee /etc/nginx/conf.d/jarvis.conf >/dev/null
 fi
