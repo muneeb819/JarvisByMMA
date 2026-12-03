@@ -22,6 +22,7 @@ export function VoiceVisualizer({
   const [audioLevel, setAudioLevel] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [isListeningState, setIsListeningState] = useState(false);
+  const [micError, setMicError] = useState<string | null>(null);
 
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
@@ -166,10 +167,22 @@ export function VoiceVisualizer({
 
   const startListening = useCallback(async () => {
     if (isListeningStateRef.current) return;
+    setMicError(null);
+
+    if (typeof window !== 'undefined' && !window.isSecureContext) {
+      setMicError('Microphone requires HTTPS or localhost. Use text input below or enable HTTPS.');
+      return;
+    }
+
+    if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+      setMicError('Microphone API unavailable in this browser/context. Use text input below.');
+      return;
+    }
+
     const mode = sttConfigRef.current.sttProvider;
 
     if (mode === 'browser' && !recognitionRef.current) {
-      console.warn('Browser Speech Recognition unavailable; switch STT Provider to Deepgram in Settings.');
+      setMicError('Browser Speech Recognition unavailable; switch STT Provider to Deepgram in Settings.');
       return;
     }
 
@@ -214,6 +227,8 @@ export function VoiceVisualizer({
       updateAudioLevel();
     } catch (err) {
       console.error('Failed to start listening:', err);
+      const msg = err instanceof Error ? err.message : 'Microphone access denied';
+      setMicError(msg);
       mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
       mediaStreamRef.current = null;
       audioContextRef.current?.close();
@@ -418,6 +433,8 @@ export function VoiceVisualizer({
               <span>{liveTranscript}</span>
             </div>
           )}
+
+          {micError && !liveTranscript && <div className="mic-error-banner">{micError}</div>}
         </div>
       </div>
 

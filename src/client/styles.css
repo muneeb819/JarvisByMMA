@@ -329,6 +329,18 @@ code, pre, .mono {
   max-width: 280px;
 }
 
+.mic-error-banner {
+  padding: 0.5rem 0.75rem;
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  color: #fca5a5;
+  font-size: 0.75rem;
+  text-align: center;
+  max-width: 260px;
+  line-height: 1.4;
+}
+
 .transcript-prefix {
   animation: cursor-blink 1s infinite;
 }
