@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback } from 'react';
-import type { JarvisConfig } from '@shared/types';
+import type { JarvisConfig, LLMProvider, STTProvider, TTSProvider } from '@shared/types';
 
 interface SettingsPanelProps {
   config: JarvisConfig;
@@ -9,21 +9,28 @@ interface SettingsPanelProps {
   isConnected: boolean;
 }
 
-const DEFAULT_MODEL_FOR_PROVIDER: Record<JarvisConfig['llmProvider'], string> = {
+const DEFAULT_MODEL_FOR_PROVIDER: Record<LLMProvider, string> = {
   openai: 'gpt-4-turbo-preview',
   anthropic: 'claude-3-5-sonnet-20241022',
+  deepgram: 'gpt-4o-mini',
   local: 'llama3',
   custom: 'gpt-4o-mini'
 };
 
 export function SettingsPanel({ config, onChange, onClose, onTestConnection, isConnected }: SettingsPanelProps) {
   const [apiKey, setApiKey] = useState(config.apiKey || '');
+  const [deepgramApiKey, setDeepgramApiKey] = useState(config.deepgramApiKey || '');
   const [showApiKey, setShowApiKey] = useState(false);
+  const [showDeepgramKey, setShowDeepgramKey] = useState(false);
   const [testStatus, setTestStatus] = useState<string | null>(null);
 
   useEffect(() => {
     setApiKey(config.apiKey || '');
   }, [config.apiKey]);
+
+  useEffect(() => {
+    setDeepgramApiKey(config.deepgramApiKey || '');
+  }, [config.deepgramApiKey]);
 
   const handleFieldChange = useCallback(
     (key: keyof JarvisConfig, value: unknown) => {
@@ -33,7 +40,7 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
   );
 
   const handleProviderChange = useCallback(
-    (provider: JarvisConfig['llmProvider']) => {
+    (provider: LLMProvider) => {
       onChange({
         llmProvider: provider,
         llmModel: DEFAULT_MODEL_FOR_PROVIDER[provider]
@@ -50,8 +57,20 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
     [handleFieldChange]
   );
 
+  const handleDeepgramKeyChange = useCallback(
+    (value: string) => {
+      setDeepgramApiKey(value);
+      handleFieldChange('deepgramApiKey', value);
+    },
+    [handleFieldChange]
+  );
+
   const toggleApiKeyVisibility = useCallback(() => {
     setShowApiKey((prev) => !prev);
+  }, []);
+
+  const toggleDeepgramKeyVisibility = useCallback(() => {
+    setShowDeepgramKey((prev) => !prev);
   }, []);
 
   const testConnection = useCallback(async () => {
@@ -94,8 +113,9 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
               <label>Provider</label>
               <select
                 value={config.llmProvider}
-                onChange={(e) => handleProviderChange(e.target.value as JarvisConfig['llmProvider'])}
+                onChange={(e) => handleProviderChange(e.target.value as LLMProvider)}
               >
+                <option value="deepgram">Deepgram (Voice Agent)</option>
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="local">Local (Ollama)</option>
@@ -109,12 +129,12 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
                 type="text"
                 value={config.llmModel}
                 onChange={(e) => handleFieldChange('llmModel', e.target.value)}
-                placeholder="gpt-4-turbo-preview"
+                placeholder={config.llmProvider === 'deepgram' ? 'gpt-4o-mini' : 'gpt-4-turbo-preview'}
               />
             </div>
 
             <div className="setting-row">
-              <label>API Key</label>
+              <label>LLM API Key</label>
               <div className="api-key-input">
                 <input
                   type={showApiKey ? 'text' : 'password'}
@@ -123,6 +143,24 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
                   placeholder={isConnected ? 'Server .env or enter key' : 'Enter API key'}
                 />
                 <button type="button" className="toggle-visibility" onClick={toggleApiKeyVisibility}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div className="setting-row">
+              <label>Deepgram Key</label>
+              <div className="api-key-input">
+                <input
+                  type={showDeepgramKey ? 'text' : 'password'}
+                  value={deepgramApiKey}
+                  onChange={(e) => handleDeepgramKeyChange(e.target.value)}
+                  placeholder={isConnected ? 'Server DEEPGRAM_API_KEY or enter key' : 'Enter Deepgram API key'}
+                />
+                <button type="button" className="toggle-visibility" onClick={toggleDeepgramKeyVisibility}>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                     <circle cx="12" cy="12" r="3" />
@@ -140,7 +178,49 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
           </section>
 
           <section className="settings-section">
-            <h3>Voice Settings</h3>
+            <h3>Speech (STT &amp; TTS)</h3>
+            <div className="setting-row">
+              <label>STT Provider</label>
+              <select
+                value={config.sttProvider || 'browser'}
+                onChange={(e) => handleFieldChange('sttProvider', e.target.value as STTProvider)}
+              >
+                <option value="deepgram">Deepgram (Nova)</option>
+                <option value="browser">Browser Web Speech</option>
+              </select>
+            </div>
+
+            <div className="setting-row">
+              <label>STT Model</label>
+              <input
+                type="text"
+                value={config.sttModel || 'nova-3'}
+                onChange={(e) => handleFieldChange('sttModel', e.target.value)}
+                placeholder="nova-3"
+              />
+            </div>
+
+            <div className="setting-row">
+              <label>TTS Provider</label>
+              <select
+                value={config.ttsProvider || 'browser'}
+                onChange={(e) => handleFieldChange('ttsProvider', e.target.value as TTSProvider)}
+              >
+                <option value="deepgram">Deepgram (Aura)</option>
+                <option value="browser">Browser SpeechSynthesis</option>
+              </select>
+            </div>
+
+            <div className="setting-row">
+              <label>TTS Model</label>
+              <input
+                type="text"
+                value={config.ttsModel || 'aura-2-thalia-en'}
+                onChange={(e) => handleFieldChange('ttsModel', e.target.value)}
+                placeholder="aura-2-thalia-en"
+              />
+            </div>
+
             <div className="setting-row">
               <label>Language</label>
               <select value={config.language} onChange={(e) => handleFieldChange('language', e.target.value)}>
@@ -165,7 +245,7 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
             </div>
 
             <div className="setting-row">
-              <label>Voice</label>
+              <label>Browser Voice</label>
               <input
                 type="text"
                 value={config.voice || ''}

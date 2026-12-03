@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type FormEvent } from 'react';
+import { useState, useEffect, useCallback, useRef, type FormEvent } from 'react';
 import { VoiceVisualizer } from './components/VoiceVisualizer';
 import { TranscriptLog } from './components/TranscriptLog';
 import { SettingsPanel } from './components/SettingsPanel';
@@ -9,7 +9,7 @@ function generateId(): string {
   return `${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
-function speakResponse(text: string, language: string, voiceName?: string): void {
+function speakWithBrowserTTS(text: string, language: string, voiceName?: string): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window) || !text.trim()) return;
   try {
     window.speechSynthesis.cancel();
@@ -32,15 +32,61 @@ function App() {
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [textInput, setTextInput] = useState('');
   const [transcripts, setTranscripts] = useState<Array<VoiceCommand | AssistantResponse>>([]);
+  const activeAudioRef = useRef<HTMLAudioElement | null>(null);
+
+  const playAudioUrl = useCallback((url: string) => {
+    try {
+      if (activeAudioRef.current) {
+        activeAudioRef.current.pause();
+      }
+      const audio = new Audio(url);
+      activeAudioRef.current = audio;
+      void audio.play().catch((err) => {
+        console.warn('Audio playback blocked by browser autoplay policy:', err);
+      });
+    } catch {
+      // ignore playback errors
+    }
+  }, []);
+
+  const handleServerConfig = useCallback((serverCfg: Partial<JarvisConfig>) => {
+    setConfig((prev) => ({ ...prev, ...serverCfg }));
+    if (serverCfg.ttsProvider === 'deepgram') {
+      setTtsEnabled(true);
+    }
+  }, []);
 
   const handleResponse = useCallback(
     (resp: AssistantResponse) => {
       setTranscripts((prev) => [...prev, resp]);
-      if (ttsEnabled) {
-        speakResponse(resp.text, config.language, config.voice);
+      if (!ttsEnabled) return;
+
+      if (resp.audioUrl) {
+        playAudioUrl(resp.audioUrl);
+      } else if (config.ttsProvider === 'deepgram') {
+        void fetch('/api/tts', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            ...(config.deepgramApiKey ? { 'X-Deepgram-Key': config.deepgramApiKey } : {})
+          },
+          body: JSON.stringify({
+            text: resp.text,
+            model: config.ttsModel || 'aura-2-thalia-en'
+          })
+        })
+          .then((r) => (r.ok ? r.blob() : null))
+          .then((blob) => {
+            if (!blob) return;
+            const url = URL.createObjectURL(blob);
+            playAudioUrl(url);
+          })
+          .catch(() => {});
+      } else {
+        speakWithBrowserTTS(resp.text, config.language, config.voice);
       }
     },
-    [ttsEnabled, config.language, config.voice]
+    [ttsEnabled, config.language, config.voice, config.ttsProvider, config.ttsModel, config.deepgramApiKey, playAudioUrl]
   );
 
   const { status, connect, disconnect, sendCommand, updateConfig, sendPing, isConnected } = useJarvis({
@@ -48,6 +94,7 @@ function App() {
       setTranscripts((prev) => [...prev, cmd]);
     }, []),
     onResponse: handleResponse,
+    onServerConfig: handleServerConfig,
     onStatus: () => {}
   });
 
@@ -83,6 +130,9 @@ function App() {
   const handleConfigChange = useCallback(
     (newConfig: Partial<JarvisConfig>) => {
       setConfig((prev) => ({ ...prev, ...newConfig }));
+      if (newConfig.ttsProvider === 'deepgram') {
+        setTtsEnabled(true);
+      }
       updateConfig(newConfig);
     },
     [updateConfig]
@@ -154,6 +204,9 @@ function App() {
           status={status}
           isListening={status === 'connected'}
           language={config.language}
+          sttProvider={config.sttProvider}
+          sttModel={config.sttModel}
+          deepgramApiKey={config.deepgramApiKey}
           onVoiceCommand={handleVoiceCommand}
         />
 

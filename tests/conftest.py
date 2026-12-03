@@ -166,7 +166,25 @@ def start_jarvis_server(built_server_dist: Path) -> Iterator[Callable[..., Jarvi
         chosen_port = port if port is not None else get_free_port()
         env = os.environ.copy()
         # Strip inherited keys so tests are deterministic
-        for k in ("OPENAI_API_KEY", "ANTHROPIC_API_KEY", "LOCAL_LLM_URL", "PORT", "NODE_OPTIONS", "MOCK_LLM_BASE_URL"):
+        for k in (
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "DEEPGRAM_API_KEY",
+            "DEEPGRAM_API_BASE",
+            "DEEPGRAM_AGENT_URL",
+            "DEEPGRAM_LLM_MODEL",
+            "DEEPGRAM_STT_MODEL",
+            "DEEPGRAM_TTS_MODEL",
+            "LOCAL_LLM_URL",
+            "CUSTOM_LLM_URL",
+            "CUSTOM_LLM_API_KEY",
+            "PORT",
+            "NODE_OPTIONS",
+            "MOCK_LLM_BASE_URL",
+            "ALLOWED_ORIGINS",
+            "JARVIS_AUTH_TOKEN",
+            "NODE_ENV",
+        ):
             env.pop(k, None)
 
         env["PORT"] = str(chosen_port)

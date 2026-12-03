@@ -5,6 +5,7 @@ interface UseJarvisOptions {
   onTranscript?: (cmd: VoiceCommand) => void;
   onResponse?: (resp: AssistantResponse) => void;
   onStatus?: (status: 'disconnected' | 'connecting' | 'connected' | 'error') => void;
+  onServerConfig?: (config: Partial<JarvisConfig>) => void;
 }
 
 interface UseJarvisReturn {
@@ -23,7 +24,7 @@ function getWebSocketUrl(): string {
 }
 
 export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
-  const { onTranscript, onResponse, onStatus } = options;
+  const { onTranscript, onResponse, onStatus, onServerConfig } = options;
   const wsRef = useRef<WebSocket | null>(null);
   const [status, setStatus] = useState<'disconnected' | 'connecting' | 'connected' | 'error'>('disconnected');
   const reconnectTimeoutRef = useRef<ReturnType<typeof setTimeout>>();
@@ -32,11 +33,12 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
   const reconnectAttemptsRef = useRef(0);
   const mountedRef = useRef(true);
   const connectingRef = useRef(false);
-  const callbacksRef = useRef({ onTranscript, onResponse, onStatus });
+  const hasSentUserConfigRef = useRef(false);
+  const callbacksRef = useRef({ onTranscript, onResponse, onStatus, onServerConfig });
 
   useEffect(() => {
-    callbacksRef.current = { onTranscript, onResponse, onStatus };
-  }, [onTranscript, onResponse, onStatus]);
+    callbacksRef.current = { onTranscript, onResponse, onStatus, onServerConfig };
+  }, [onTranscript, onResponse, onStatus, onServerConfig]);
 
   const updateStatus = useCallback((newStatus: typeof status) => {
     if (!mountedRef.current) return;
@@ -68,19 +70,26 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
         reconnectAttemptsRef.current = 0;
         updateStatus('connected');
 
-        ws.send(
-          JSON.stringify({
-            type: 'config',
-            payload: configRef.current || config
-          })
-        );
+        // Only push client config immediately if user customized settings before connecting
+        if (hasSentUserConfigRef.current && configRef.current) {
+          ws.send(
+            JSON.stringify({
+              type: 'config',
+              payload: configRef.current
+            })
+          );
+        }
       };
 
       ws.onmessage = (event) => {
         if (!mountedRef.current) return;
         try {
           const message: ServerMessage = JSON.parse(event.data);
-          const { onTranscript: handleTranscript, onResponse: handleResponse } = callbacksRef.current;
+          const {
+            onTranscript: handleTranscript,
+            onResponse: handleResponse,
+            onServerConfig: handleServerConfig
+          } = callbacksRef.current;
           switch (message.type) {
             case 'transcript':
               handleTranscript?.(message.payload as VoiceCommand);
@@ -88,6 +97,13 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
             case 'response':
               handleResponse?.(message.payload as AssistantResponse);
               break;
+            case 'status': {
+              const payload = message.payload as { config?: Partial<JarvisConfig> } | undefined;
+              if (payload?.config) {
+                handleServerConfig?.(payload.config);
+              }
+              break;
+            }
             case 'error':
               console.error('Server error:', message.payload);
               break;
@@ -166,6 +182,7 @@ export function useJarvis(options: UseJarvisOptions = {}): UseJarvisReturn {
 
   const updateConfig = useCallback(
     (newConfig: Partial<JarvisConfig>) => {
+      hasSentUserConfigRef.current = true;
       const mergedConfig = { ...configRef.current, ...newConfig } as JarvisConfig;
       configRef.current = mergedConfig;
       if (wsRef.current?.readyState === WebSocket.OPEN) {

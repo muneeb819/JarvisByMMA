@@ -28,6 +28,16 @@ const CONTEXT_WINDOW_MESSAGES = 10;
 const LLM_TIMEOUT_MS = 30_000;
 const WS_MAX_PAYLOAD_BYTES = 64 * 1024;
 const WS_HEARTBEAT_INTERVAL_MS = 30_000;
+const MAX_STT_AUDIO_BYTES = 5 * 1024 * 1024;
+const MAX_TTS_JSON_BYTES = 64 * 1024;
+
+function getDeepgramApiBase(): string {
+  return (process.env.DEEPGRAM_API_BASE || 'https://api.deepgram.com').replace(/\/+$/, '');
+}
+
+function getDeepgramAgentUrl(): string {
+  return process.env.DEEPGRAM_AGENT_URL || 'wss://agent.deepgram.com/v1/agent/converse';
+}
 
 function parsePort(rawPort: string | undefined): number {
   if (rawPort === undefined || rawPort === '') return 3001;
@@ -78,8 +88,21 @@ function generateId(): string {
   return `${Date.now()}-${randomUUID().slice(0, 8)}`;
 }
 
-function sanitizeConfig(config: JarvisConfig): Omit<JarvisConfig, 'apiKey'> {
-  const { apiKey: _redacted, ...safeConfig } = config;
+function getInitialConfig(): JarvisConfig {
+  const base: JarvisConfig = { ...DEFAULT_CONFIG };
+  if (process.env.DEEPGRAM_API_KEY && !process.env.OPENAI_API_KEY && !process.env.ANTHROPIC_API_KEY) {
+    base.llmProvider = 'deepgram';
+    base.llmModel = process.env.DEEPGRAM_LLM_MODEL || 'gpt-4o-mini';
+    base.sttProvider = 'deepgram';
+    base.sttModel = process.env.DEEPGRAM_STT_MODEL || 'nova-3';
+    base.ttsProvider = 'deepgram';
+    base.ttsModel = process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
+  }
+  return base;
+}
+
+function sanitizeConfig(config: JarvisConfig): Omit<JarvisConfig, 'apiKey' | 'deepgramApiKey'> {
+  const { apiKey: _redactedApi, deepgramApiKey: _redactedDg, ...safeConfig } = config;
   return safeConfig;
 }
 
@@ -97,7 +120,7 @@ function createSession(ws: WebSocket): Session {
   const session: Session = {
     id: generateId(),
     ws,
-    config: { ...DEFAULT_CONFIG },
+    config: getInitialConfig(),
     history: [],
     isAlive: true
   };
@@ -105,7 +128,10 @@ function createSession(ws: WebSocket): Session {
   return session;
 }
 
-function buildContextMessages(session: Session, userMessage: string): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
+function buildContextMessages(
+  session: Session,
+  userMessage: string
+): Array<{ role: 'system' | 'user' | 'assistant'; content: string }> {
   // Slice recent history and ensure we start on a user turn with no internal fields (e.g. timestamp)
   let recent = session.history.slice(-CONTEXT_WINDOW_MESSAGES).map(({ role, content }) => ({
     role,
@@ -119,6 +145,10 @@ function buildContextMessages(session: Session, userMessage: string): Array<{ ro
     ...recent,
     { role: 'user', content: userMessage }
   ];
+}
+
+function resolveDeepgramApiKey(config?: JarvisConfig, headerKey?: string): string | undefined {
+  return headerKey || config?.deepgramApiKey || config?.apiKey || process.env.DEEPGRAM_API_KEY;
 }
 
 interface LLMResult {
@@ -141,6 +171,8 @@ async function callLLM(session: Session, userMessage: string): Promise<LLMResult
         return await callLocalLLM(config, messages);
       case 'custom':
         return await callCustomLLM(config, messages);
+      case 'deepgram':
+        return await callDeepgramLLM(config, messages);
       default:
         return { text: "I'm not configured with an LLM provider yet.", ok: false };
     }
@@ -290,13 +322,230 @@ async function callCustomLLM(
   return { text, ok: true };
 }
 
+function inferDeepgramThinkProvider(model: string): 'open_ai' | 'anthropic' | 'google' {
+  const lower = model.toLowerCase();
+  if (lower.startsWith('claude')) return 'anthropic';
+  if (lower.startsWith('gemini')) return 'google';
+  return 'open_ai';
+}
+
+async function callDeepgramLLM(
+  config: JarvisConfig,
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
+): Promise<LLMResult> {
+  const apiKey = resolveDeepgramApiKey(config);
+  if (!apiKey) {
+    return { text: 'Deepgram API key not configured. Please add it in Settings or .env file.', ok: false };
+  }
+
+  const systemPrompt = messages.find((m) => m.role === 'system')?.content || config.systemPrompt;
+  const userMessage = messages[messages.length - 1]?.content || '';
+  const priorMessages = messages.slice(1, -1);
+  const thinkModel =
+    config.llmModel && config.llmModel !== DEFAULT_CONFIG.llmModel
+      ? config.llmModel
+      : process.env.DEEPGRAM_LLM_MODEL || 'gpt-4o-mini';
+  const thinkProviderType = inferDeepgramThinkProvider(thinkModel);
+  const sttModel = config.sttModel || process.env.DEEPGRAM_STT_MODEL || 'nova-3';
+  const ttsModel = config.ttsModel || config.voice || process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
+  const shortLang = (config.language || 'en').split('-')[0].toLowerCase();
+
+  return await new Promise<LLMResult>((resolve, reject) => {
+    const agentWs = new WebSocket(getDeepgramAgentUrl(), {
+      headers: { Authorization: `Token ${apiKey}` }
+    });
+
+    let settled = false;
+    let settingsSent = false;
+    let injectedUser = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      if (agentWs.readyState === WebSocket.OPEN || agentWs.readyState === WebSocket.CONNECTING) {
+        try {
+          agentWs.close();
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    const fail = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
+    };
+
+    const succeed = (text: string) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve({ text, ok: true });
+    };
+
+    const timer = setTimeout(() => {
+      fail(new Error('Deepgram Voice Agent request timed out'));
+    }, LLM_TIMEOUT_MS);
+
+    agentWs.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))));
+
+    agentWs.on('close', () => {
+      if (!settled) {
+        fail(new Error('Deepgram Voice Agent connection closed before response'));
+      }
+    });
+
+    agentWs.on('message', (raw, isBinary) => {
+      if (isBinary) return;
+      try {
+        const msg = JSON.parse(raw.toString()) as {
+          type?: string;
+          role?: string;
+          content?: string;
+          conversational_behavior?: string;
+          description?: string;
+          code?: string;
+        };
+
+        if (msg.type === 'Welcome' && !settingsSent) {
+          settingsSent = true;
+          agentWs.send(
+            JSON.stringify({
+              type: 'Settings',
+              audio: {
+                input: { encoding: 'linear16', sample_rate: 16000 },
+                output: { encoding: 'mp3', container: 'none' }
+              },
+              agent: {
+                language: shortLang,
+                listen: {
+                  provider: { type: 'deepgram', model: sttModel }
+                },
+                think: {
+                  provider: { type: thinkProviderType, model: thinkModel },
+                  prompt: systemPrompt
+                },
+                speak: {
+                  provider: { type: 'deepgram', model: ttsModel }
+                },
+                ...(priorMessages.length > 0 ? { context: { messages: priorMessages } } : {})
+              }
+            })
+          );
+          return;
+        }
+
+        if (msg.type === 'SettingsApplied' && !injectedUser) {
+          injectedUser = true;
+          agentWs.send(
+            JSON.stringify({
+              type: 'InjectUserMessage',
+              content: userMessage
+            })
+          );
+          return;
+        }
+
+        if (
+          msg.type === 'ConversationText' &&
+          msg.role === 'assistant' &&
+          (!msg.conversational_behavior || msg.conversational_behavior === 'default')
+        ) {
+          succeed(msg.content || '');
+          return;
+        }
+
+        if (msg.type === 'Error') {
+          fail(new Error(`Deepgram Agent error (${msg.code || 'unknown'}): ${msg.description || 'unknown error'}`));
+        }
+      } catch (e) {
+        fail(e instanceof Error ? e : new Error(String(e)));
+      }
+    });
+  });
+}
+
+async function synthesizeDeepgramTTS(
+  text: string,
+  model: string,
+  apiKey: string
+): Promise<{ buffer: Buffer; contentType: string }> {
+  const url = `${getDeepgramApiBase()}/v1/speak?model=${encodeURIComponent(model)}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Token ${apiKey}`,
+      'Content-Type': 'application/json'
+    },
+    body: JSON.stringify({ text: text.slice(0, 2000) }),
+    signal: AbortSignal.timeout(LLM_TIMEOUT_MS)
+  });
+
+  if (!response.ok) {
+    const err = await response.text();
+    throw new Error(`Deepgram TTS error (${response.status}): ${err}`);
+  }
+
+  const arrayBuffer = await response.arrayBuffer();
+  const contentType = response.headers.get('content-type') || 'audio/mpeg';
+  return { buffer: Buffer.from(arrayBuffer), contentType };
+}
+
+async function transcribeDeepgramSTT(
+  audioBuffer: Buffer,
+  contentType: string,
+  model: string,
+  language: string,
+  apiKey: string
+): Promise<{ transcript: string; confidence: number }> {
+  const params = new URLSearchParams({
+    model,
+    smart_format: 'true',
+    language: language || 'en-US'
+  });
+  const url = `${getDeepgramApiBase()}/v1/listen?${params.toString()}`;
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: `Token ${apiKey}`,
+      'Content-Type': contentType || 'audio/webm'
+    },
+    body: new Uint8Array(audioBuffer),
+    signal: AbortSignal.timeout(LLM_TIMEOUT_MS)
+  });
+
+  if (!response.ok) {
+    const err = await response.text();
+    throw new Error(`Deepgram STT error (${response.status}): ${err}`);
+  }
+
+  const data = (await response.json()) as {
+    results?: {
+      channels?: Array<{
+        alternatives?: Array<{ transcript?: string; confidence?: number }>;
+      }>;
+    };
+  };
+  const alt = data.results?.channels?.[0]?.alternatives?.[0];
+  return {
+    transcript: alt?.transcript || '',
+    confidence: typeof alt?.confidence === 'number' ? alt.confidence : 0
+  };
+}
+
 const configUpdateSchema = z.object({
   wakeWord: z.string().max(100).optional(),
   language: z.string().min(2).max(20).optional(),
   voice: z.string().max(200).optional(),
-  llmProvider: z.enum(['openai', 'anthropic', 'local', 'custom']).optional(),
+  llmProvider: z.enum(['openai', 'anthropic', 'local', 'custom', 'deepgram']).optional(),
   llmModel: z.string().min(1).max(200).optional(),
   apiKey: z.string().max(500).optional(),
+  deepgramApiKey: z.string().max(500).optional(),
+  sttProvider: z.enum(['browser', 'deepgram']).optional(),
+  sttModel: z.string().min(1).max(100).optional(),
+  ttsProvider: z.enum(['browser', 'deepgram']).optional(),
+  ttsModel: z.string().min(1).max(100).optional(),
   systemPrompt: z.string().max(8000).optional()
 });
 
@@ -378,9 +627,25 @@ async function processCommand(session: Session, voiceCommand: VoiceCommand): Pro
     }
   }
 
+  let audioUrl: string | undefined;
+  if (result.ok && result.text.trim() && session.config.ttsProvider === 'deepgram') {
+    const dgKey = resolveDeepgramApiKey(session.config);
+    if (dgKey) {
+      try {
+        const ttsModel =
+          session.config.ttsModel || session.config.voice || process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
+        const tts = await synthesizeDeepgramTTS(result.text, ttsModel, dgKey);
+        audioUrl = `data:${tts.contentType};base64,${tts.buffer.toString('base64')}`;
+      } catch (err) {
+        console.error('Deepgram TTS synthesis failed (continuing with text response):', err);
+      }
+    }
+  }
+
   const response: AssistantResponse = {
     id: generateId(),
     text: result.text,
+    ...(audioUrl ? { audioUrl } : {}),
     timestamp: responseTimestamp
   };
 
@@ -390,7 +655,6 @@ async function processCommand(session: Session, voiceCommand: VoiceCommand): Pro
 function isOriginAllowed(req: IncomingMessage): boolean {
   const originHeader = req.headers.origin;
   if (!originHeader) {
-    // Non-browser clients (CLI, server-to-server, tests) do not send an Origin header
     return true;
   }
 
@@ -443,6 +707,110 @@ function isAuthorizedRequest(req: IncomingMessage): boolean {
   return false;
 }
 
+async function readRequestBody(req: IncomingMessage, maxBytes: number): Promise<Buffer> {
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for await (const chunk of req) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > maxBytes) {
+      throw new Error('PAYLOAD_TOO_LARGE');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks);
+}
+
+function sendJson(res: ServerResponse, statusCode: number, body: unknown): void {
+  const payload = JSON.stringify(body);
+  res.writeHead(statusCode, { 'Content-Type': 'application/json' });
+  res.end(payload);
+}
+
+async function handleApiRequest(req: IncomingMessage, res: ServerResponse, parsedUrl: URL): Promise<boolean> {
+  const { pathname } = parsedUrl;
+  if (pathname !== '/api/stt' && pathname !== '/api/tts') {
+    return false;
+  }
+
+  if (!isOriginAllowed(req)) {
+    sendJson(res, 403, { error: 'Forbidden Origin' });
+    return true;
+  }
+  if (!isAuthorizedRequest(req)) {
+    sendJson(res, 401, { error: 'Unauthorized' });
+    return true;
+  }
+  if (req.method !== 'POST') {
+    sendJson(res, 405, { error: 'Method Not Allowed' });
+    return true;
+  }
+
+  const headerKey = typeof req.headers['x-deepgram-key'] === 'string' ? req.headers['x-deepgram-key'] : undefined;
+  const apiKey = resolveDeepgramApiKey(undefined, headerKey);
+  if (!apiKey) {
+    sendJson(res, 400, { error: 'Deepgram API key not configured on server or request header' });
+    return true;
+  }
+
+  if (pathname === '/api/stt') {
+    try {
+      const audioBuffer = await readRequestBody(req, MAX_STT_AUDIO_BYTES);
+      if (audioBuffer.length === 0) {
+        sendJson(res, 400, { error: 'Empty audio payload' });
+        return true;
+      }
+      const model = parsedUrl.searchParams.get('model') || process.env.DEEPGRAM_STT_MODEL || 'nova-3';
+      const language = parsedUrl.searchParams.get('language') || 'en-US';
+      const contentType = (req.headers['content-type'] || 'audio/webm').split(';')[0];
+      const result = await transcribeDeepgramSTT(audioBuffer, contentType, model, language, apiKey);
+      sendJson(res, 200, result);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
+        sendJson(res, 413, { error: 'Audio payload too large' });
+      } else {
+        console.error('STT endpoint error:', err);
+        sendJson(res, 502, { error: 'Deepgram STT failed' });
+      }
+    }
+    return true;
+  }
+
+  if (pathname === '/api/tts') {
+    try {
+      const raw = await readRequestBody(req, MAX_TTS_JSON_BYTES);
+      const parsed = z
+        .object({
+          text: z.string().trim().min(1).max(2000),
+          model: z.string().min(1).max(100).optional()
+        })
+        .safeParse(JSON.parse(raw.toString('utf-8')));
+      if (!parsed.success) {
+        sendJson(res, 400, { error: 'Invalid TTS payload' });
+        return true;
+      }
+      const model = parsed.data.model || process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
+      const tts = await synthesizeDeepgramTTS(parsed.data.text, model, apiKey);
+      res.writeHead(200, {
+        'Content-Type': tts.contentType,
+        'Content-Length': tts.buffer.length,
+        'Cache-Control': 'no-store'
+      });
+      res.end(tts.buffer);
+    } catch (err) {
+      if (err instanceof Error && err.message === 'PAYLOAD_TOO_LARGE') {
+        sendJson(res, 413, { error: 'TTS payload too large' });
+      } else {
+        console.error('TTS endpoint error:', err);
+        sendJson(res, 502, { error: 'Deepgram TTS failed' });
+      }
+    }
+    return true;
+  }
+
+  return false;
+}
+
 function tryServeStatic(pathname: string, res: ServerResponse): boolean {
   if (!existsSync(CLIENT_DIST_DIR)) return false;
 
@@ -478,8 +846,8 @@ function tryServeStatic(pathname: string, res: ServerResponse): boolean {
   return true;
 }
 
-// Create HTTP server for health checks and production static frontend assets
-const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+// Create HTTP server for health checks, Deepgram STT/TTS APIs, and production static frontend assets
+const server = createServer(async (req: IncomingMessage, res: ServerResponse) => {
   res.setHeader('X-Content-Type-Options', 'nosniff');
   res.setHeader('Referrer-Policy', 'no-referrer');
 
@@ -494,6 +862,10 @@ const server = createServer((req: IncomingMessage, res: ServerResponse) => {
     });
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(req.method === 'HEAD' ? undefined : payload);
+    return;
+  }
+
+  if (await handleApiRequest(req, res, parsedUrl)) {
     return;
   }
 

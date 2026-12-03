@@ -1,13 +1,24 @@
 import { useEffect, useRef, useState, useCallback } from 'react';
+import type { STTProvider } from '@shared/types';
 
 interface VoiceVisualizerProps {
   status: 'disconnected' | 'connecting' | 'connected' | 'error';
   isListening: boolean;
   language?: string;
+  sttProvider?: STTProvider;
+  sttModel?: string;
+  deepgramApiKey?: string;
   onVoiceCommand: (transcript: string, confidence: number) => void;
 }
 
-export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: VoiceVisualizerProps) {
+export function VoiceVisualizer({
+  status,
+  language = 'en-US',
+  sttProvider = 'browser',
+  sttModel = 'nova-3',
+  deepgramApiKey,
+  onVoiceCommand
+}: VoiceVisualizerProps) {
   const [audioLevel, setAudioLevel] = useState(0);
   const [liveTranscript, setLiveTranscript] = useState('');
   const [isListeningState, setIsListeningState] = useState(false);
@@ -16,9 +27,12 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animationRef = useRef<number>();
   const mediaStreamRef = useRef<MediaStream | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
   const recognitionRef = useRef<SpeechRecognition | null>(null);
   const onVoiceCommandRef = useRef(onVoiceCommand);
   const isListeningStateRef = useRef(isListeningState);
+  const sttConfigRef = useRef({ sttProvider, sttModel, language, deepgramApiKey });
 
   useEffect(() => {
     onVoiceCommandRef.current = onVoiceCommand;
@@ -28,19 +42,19 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
     isListeningStateRef.current = isListeningState;
   }, [isListeningState]);
 
-  // Update SpeechRecognition language whenever config.language changes
   useEffect(() => {
+    sttConfigRef.current = { sttProvider, sttModel, language, deepgramApiKey };
     if (recognitionRef.current) {
       recognitionRef.current.lang = language || 'en-US';
     }
-  }, [language]);
+  }, [sttProvider, sttModel, language, deepgramApiKey]);
 
-  // Initialize Speech Recognition once
+  // Initialize Browser Speech Recognition once (used when sttProvider === 'browser')
   useEffect(() => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 
     if (!SpeechRecognition) {
-      console.warn('Speech Recognition not supported in this browser');
+      console.warn('Browser Speech Recognition not supported; use Deepgram STT or text input');
       return;
     }
 
@@ -81,7 +95,7 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
     };
 
     recog.onend = () => {
-      if (isListeningStateRef.current) {
+      if (isListeningStateRef.current && sttConfigRef.current.sttProvider === 'browser') {
         try {
           recog.start();
         } catch {
@@ -114,8 +128,50 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
     animationRef.current = requestAnimationFrame(updateAudioLevel);
   }, []);
 
+  const transcribeWithDeepgram = useCallback(async (audioBlob: Blob) => {
+    if (audioBlob.size === 0) return;
+    const { sttModel: model, language: lang, deepgramApiKey: key } = sttConfigRef.current;
+    setLiveTranscript('Transcribing with Deepgram...');
+    try {
+      const qs = new URLSearchParams({
+        model: model || 'nova-3',
+        language: lang || 'en-US'
+      });
+      const headers: Record<string, string> = {
+        'Content-Type': audioBlob.type || 'audio/webm'
+      };
+      if (key) {
+        headers['X-Deepgram-Key'] = key;
+      }
+      const res = await fetch(`/api/stt?${qs.toString()}`, {
+        method: 'POST',
+        headers,
+        body: audioBlob
+      });
+      if (!res.ok) {
+        console.error('Deepgram STT failed:', res.status, await res.text());
+        setLiveTranscript('');
+        return;
+      }
+      const data = (await res.json()) as { transcript?: string; confidence?: number };
+      setLiveTranscript('');
+      if (data.transcript && data.transcript.trim()) {
+        onVoiceCommandRef.current(data.transcript.trim(), data.confidence ?? 0.95);
+      }
+    } catch (err) {
+      console.error('Deepgram STT request error:', err);
+      setLiveTranscript('');
+    }
+  }, []);
+
   const startListening = useCallback(async () => {
-    if (!recognitionRef.current || isListeningStateRef.current) return;
+    if (isListeningStateRef.current) return;
+    const mode = sttConfigRef.current.sttProvider;
+
+    if (mode === 'browser' && !recognitionRef.current) {
+      console.warn('Browser Speech Recognition unavailable; switch STT Provider to Deepgram in Settings.');
+      return;
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -133,7 +189,26 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
       source.connect(analyser);
       analyserRef.current = analyser;
 
-      recognitionRef.current.start();
+      if (mode === 'deepgram') {
+        audioChunksRef.current = [];
+        const recorder = new MediaRecorder(stream);
+        recorder.ondataavailable = (ev) => {
+          if (ev.data.size > 0) {
+            audioChunksRef.current.push(ev.data);
+          }
+        };
+        recorder.onstop = () => {
+          const mimeType = recorder.mimeType || 'audio/webm';
+          const blob = new Blob(audioChunksRef.current, { type: mimeType });
+          audioChunksRef.current = [];
+          void transcribeWithDeepgram(blob);
+        };
+        mediaRecorderRef.current = recorder;
+        recorder.start();
+      } else {
+        recognitionRef.current?.start();
+      }
+
       isListeningStateRef.current = true;
       setIsListeningState(true);
       updateAudioLevel();
@@ -144,21 +219,34 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
       audioContextRef.current?.close();
       audioContextRef.current = null;
       analyserRef.current = null;
+      mediaRecorderRef.current = null;
       isListeningStateRef.current = false;
       setIsListeningState(false);
     }
-  }, [updateAudioLevel]);
+  }, [transcribeWithDeepgram, updateAudioLevel]);
 
   const stopListening = useCallback(() => {
-    if (!recognitionRef.current || !isListeningStateRef.current) return;
+    if (!isListeningStateRef.current) return;
 
     isListeningStateRef.current = false;
     setIsListeningState(false);
     setAudioLevel(0);
-    try {
-      recognitionRef.current.stop();
-    } catch {
-      // ignore
+
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    mediaRecorderRef.current = null;
+
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
     }
 
     if (animationRef.current) {
@@ -181,14 +269,12 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
     }
   }, [status, startListening, stopListening]);
 
-  // Stop listening automatically if connection drops
   useEffect(() => {
     if (status !== 'connected' && isListeningStateRef.current) {
       stopListening();
     }
   }, [status, stopListening]);
 
-  // Spacebar shortcut to toggle listening (when not typing in form controls)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.code !== 'Space') return;
@@ -208,6 +294,13 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
     return () => {
       if (animationRef.current) {
         cancelAnimationFrame(animationRef.current);
+      }
+      if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // ignore
+        }
       }
       mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
       audioContextRef.current?.close();
@@ -312,7 +405,9 @@ export function VoiceVisualizer({ status, language = 'en-US', onVoiceCommand }: 
           <div className="status-text">
             {status === 'connecting' && 'Initializing...'}
             {status === 'connected' && !isListeningState && 'Click or press Space'}
-            {status === 'connected' && isListeningState && 'Listening...'}
+            {status === 'connected' &&
+              isListeningState &&
+              (sttProvider === 'deepgram' ? 'Recording (click to send)...' : 'Listening...')}
             {status === 'error' && 'Connection error'}
             {status === 'disconnected' && 'Disconnected'}
           </div>

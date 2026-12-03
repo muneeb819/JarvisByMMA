@@ -98,6 +98,10 @@ set_env "NODE_ENV" "production"
 set_env "ALLOWED_ORIGINS" "${ALLOWED_ORIGINS:-http://${DOMAIN},https://${DOMAIN},http://3.26.177.58}"
 if [ -n "${OPENAI_API_KEY:-}" ]; then set_env "OPENAI_API_KEY" "$OPENAI_API_KEY"; fi
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then set_env "ANTHROPIC_API_KEY" "$ANTHROPIC_API_KEY"; fi
+if [ -n "${DEEPGRAM_API_KEY:-}" ]; then set_env "DEEPGRAM_API_KEY" "$DEEPGRAM_API_KEY"; fi
+if [ -n "${DEEPGRAM_LLM_MODEL:-}" ]; then set_env "DEEPGRAM_LLM_MODEL" "$DEEPGRAM_LLM_MODEL"; fi
+if [ -n "${DEEPGRAM_STT_MODEL:-}" ]; then set_env "DEEPGRAM_STT_MODEL" "$DEEPGRAM_STT_MODEL"; fi
+if [ -n "${DEEPGRAM_TTS_MODEL:-}" ]; then set_env "DEEPGRAM_TTS_MODEL" "$DEEPGRAM_TTS_MODEL"; fi
 if [ -n "${JARVIS_AUTH_TOKEN:-}" ]; then set_env "JARVIS_AUTH_TOKEN" "$JARVIS_AUTH_TOKEN"; fi
 
 echo "==> Building and starting JARVIS container (using legacy Docker builder; no buildx plugin required)..."
