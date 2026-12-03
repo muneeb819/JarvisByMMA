@@ -11,6 +11,17 @@ APP_DIR="${APP_DIR:-/opt/jarvis}"
 DOMAIN="${DOMAIN:-ec2-3-26-177-58.ap-southeast-2.compute.amazonaws.com}"
 PORT="${PORT:-3001}"
 
+# Ensure 2 GB swap on low-RAM instances (e.g. t3.micro 1 GB) so Docker/Vite builds don't OOM
+TOTAL_MEM_MB=$(awk '/MemTotal/ {print int($2/1024)}' /proc/meminfo 2>/dev/null || echo 2048)
+if [ "$TOTAL_MEM_MB" -lt 1800 ] && [ ! -f /swapfile ] && [ "$(swapon --show | wc -l)" -eq 0 ]; then
+  echo "==> Detected ${TOTAL_MEM_MB}MB RAM (t3.micro); creating 2G swapfile for reliable builds..."
+  sudo fallocate -l 2G /swapfile 2>/dev/null || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048
+  sudo chmod 600 /swapfile
+  sudo mkswap /swapfile
+  sudo swapon /swapfile
+  echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab >/dev/null
+fi
+
 echo "==> Detecting OS and installing missing prerequisites (git, curl, docker, nginx)..."
 if command -v apt-get >/dev/null 2>&1; then
   sudo apt-get update -y
