@@ -20,9 +20,12 @@ class TestWebSocketHandshakeAndPing:
                 assert isinstance(payload["sessionId"], str) and len(payload["sessionId"]) > 0
                 cfg = payload["config"]
                 assert cfg["language"] == "en-US"
-                assert cfg["llmProvider"] == "openai"
-                assert cfg["llmModel"] == "gpt-4-turbo-preview"
+                assert cfg["llmProvider"] == "deepgram"
+                assert cfg["llmModel"] == "gpt-4o-mini"
+                assert cfg["sttProvider"] == "deepgram"
+                assert cfg["ttsProvider"] == "deepgram"
                 assert "apiKey" not in cfg
+                assert "deepgramApiKey" not in cfg
 
     async def test_ping_returns_alive_with_same_session_id(self, start_jarvis_server) -> None:
         srv = start_jarvis_server()
@@ -154,7 +157,7 @@ class TestSessionIsolation:
             await ws2.send(json.dumps({"type": "config", "payload": {"wakeWord": "computer"}}))
             u2 = json.loads(await asyncio.wait_for(ws2.recv(), timeout=2.0))
             assert u2["payload"]["config"]["language"] == "en-US"
-            assert u2["payload"]["config"]["llmProvider"] == "openai"
+            assert u2["payload"]["config"]["llmProvider"] == "deepgram"
             assert u2["payload"]["config"]["wakeWord"] == "computer"
 
 

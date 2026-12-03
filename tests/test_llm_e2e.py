@@ -127,6 +127,15 @@ class TestOpenAIAnthropicAndCustomE2E:
             await ws.send(
                 json.dumps(
                     {
+                        "type": "config",
+                        "payload": {"llmProvider": "openai", "llmModel": "gpt-4-turbo-preview"},
+                    }
+                )
+            )
+            await ws.recv()
+            await ws.send(
+                json.dumps(
+                    {
                         "type": "command",
                         "payload": {
                             "id": "oai-1",
@@ -161,7 +170,14 @@ class TestOpenAIAnthropicAndCustomE2E:
 
         async with websockets.connect(srv.ws_url) as ws:
             await ws.recv()
-            await ws.send(json.dumps({"type": "config", "payload": {"apiKey": "sk-user-override"}}))
+            await ws.send(
+                json.dumps(
+                    {
+                        "type": "config",
+                        "payload": {"llmProvider": "openai", "apiKey": "sk-user-override"},
+                    }
+                )
+            )
             await ws.recv()
             await ws.send(
                 json.dumps(
@@ -260,6 +276,8 @@ class TestOpenAIAnthropicAndCustomE2E:
     async def test_missing_api_keys_return_helpful_message(self, start_jarvis_server) -> None:
         srv = start_jarvis_server()
         async with websockets.connect(srv.ws_url) as ws:
+            await ws.recv()
+            await ws.send(json.dumps({"type": "config", "payload": {"llmProvider": "openai"}}))
             await ws.recv()
             await ws.send(
                 json.dumps(

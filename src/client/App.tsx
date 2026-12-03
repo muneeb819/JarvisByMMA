@@ -29,7 +29,7 @@ function speakWithBrowserTTS(text: string, language: string, voiceName?: string)
 function App() {
   const [config, setConfig] = useState<JarvisConfig>({ ...DEFAULT_CONFIG });
   const [showSettings, setShowSettings] = useState(false);
-  const [ttsEnabled, setTtsEnabled] = useState(false);
+  const [ttsEnabled, setTtsEnabled] = useState(DEFAULT_CONFIG.ttsProvider === 'deepgram');
   const [textInput, setTextInput] = useState('');
   const [transcripts, setTranscripts] = useState<Array<VoiceCommand | AssistantResponse>>([]);
   const activeAudioRef = useRef<HTMLAudioElement | null>(null);
@@ -64,11 +64,12 @@ function App() {
       if (resp.audioUrl) {
         playAudioUrl(resp.audioUrl);
       } else if (config.ttsProvider === 'deepgram') {
+        const dgKey = config.deepgramApiKey || config.apiKey;
         void fetch('/api/tts', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            ...(config.deepgramApiKey ? { 'X-Deepgram-Key': config.deepgramApiKey } : {})
+            ...(dgKey ? { 'X-Deepgram-Key': dgKey } : {})
           },
           body: JSON.stringify({
             text: resp.text,
@@ -206,7 +207,7 @@ function App() {
           language={config.language}
           sttProvider={config.sttProvider}
           sttModel={config.sttModel}
-          deepgramApiKey={config.deepgramApiKey}
+          deepgramApiKey={config.deepgramApiKey || config.apiKey}
           onVoiceCommand={handleVoiceCommand}
         />
 

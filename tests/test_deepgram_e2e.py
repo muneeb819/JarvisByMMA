@@ -73,7 +73,13 @@ def mock_deepgram_rest() -> Iterator[tuple[str, dict[str, Any]]]:
 
 class TestDeepgramE2E:
     async def test_deepgram_env_auto_configures_session_for_llm_stt_tts(self, start_jarvis_server) -> None:
-        srv = start_jarvis_server(env_overrides={"DEEPGRAM_API_KEY": "dg-secret-env-key"})
+        # Even if a placeholder OPENAI_API_KEY is present, Deepgram universal key takes priority
+        srv = start_jarvis_server(
+            env_overrides={
+                "DEEPGRAM_API_KEY": "dg-secret-env-key",
+                "OPENAI_API_KEY": "sk-...",
+            }
+        )
         async with websockets.connect(f"{srv.ws_url}/ws") as ws:
             init_msg = json.loads(await asyncio.wait_for(ws.recv(), timeout=2.0))
             cfg = init_msg["payload"]["config"]

@@ -10,9 +10,9 @@ interface SettingsPanelProps {
 }
 
 const DEFAULT_MODEL_FOR_PROVIDER: Record<LLMProvider, string> = {
+  deepgram: 'gpt-4o-mini',
   openai: 'gpt-4-turbo-preview',
   anthropic: 'claude-3-5-sonnet-20241022',
-  deepgram: 'gpt-4o-mini',
   local: 'llama3',
   custom: 'gpt-4o-mini'
 };
@@ -41,12 +41,23 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
 
   const handleProviderChange = useCallback(
     (provider: LLMProvider) => {
-      onChange({
-        llmProvider: provider,
-        llmModel: DEFAULT_MODEL_FOR_PROVIDER[provider]
-      });
+      if (provider === 'deepgram') {
+        onChange({
+          llmProvider: 'deepgram',
+          llmModel: DEFAULT_MODEL_FOR_PROVIDER.deepgram,
+          sttProvider: 'deepgram',
+          sttModel: config.sttModel || 'nova-3',
+          ttsProvider: 'deepgram',
+          ttsModel: config.ttsModel || 'aura-2-thalia-en'
+        });
+      } else {
+        onChange({
+          llmProvider: provider,
+          llmModel: DEFAULT_MODEL_FOR_PROVIDER[provider]
+        });
+      }
     },
-    [onChange]
+    [onChange, config.sttModel, config.ttsModel]
   );
 
   const handleApiKeyChange = useCallback(
@@ -57,21 +68,13 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
     [handleFieldChange]
   );
 
-  const handleDeepgramKeyChange = useCallback(
+  const handleUniversalDeepgramKeyChange = useCallback(
     (value: string) => {
       setDeepgramApiKey(value);
-      handleFieldChange('deepgramApiKey', value);
+      onChange({ deepgramApiKey: value });
     },
-    [handleFieldChange]
+    [onChange]
   );
-
-  const toggleApiKeyVisibility = useCallback(() => {
-    setShowApiKey((prev) => !prev);
-  }, []);
-
-  const toggleDeepgramKeyVisibility = useCallback(() => {
-    setShowDeepgramKey((prev) => !prev);
-  }, []);
 
   const testConnection = useCallback(async () => {
     setTestStatus('Testing...');
@@ -93,6 +96,8 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
     }
   }, [onTestConnection]);
 
+  const isUniversalDeepgram = config.llmProvider === 'deepgram';
+
   return (
     <div className="settings-overlay" onClick={onClose} role="dialog" aria-modal="true" aria-label="JARVIS Settings">
       <div className="settings-panel" onClick={(e) => e.stopPropagation()}>
@@ -108,14 +113,14 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
 
         <div className="settings-content">
           <section className="settings-section">
-            <h3>LLM Provider</h3>
+            <h3>Universal AI &amp; LLM Provider</h3>
             <div className="setting-row">
               <label>Provider</label>
               <select
                 value={config.llmProvider}
                 onChange={(e) => handleProviderChange(e.target.value as LLMProvider)}
               >
-                <option value="deepgram">Deepgram (Voice Agent)</option>
+                <option value="deepgram">Deepgram Universal (LLM + STT + TTS)</option>
                 <option value="openai">OpenAI</option>
                 <option value="anthropic">Anthropic</option>
                 <option value="local">Local (Ollama)</option>
@@ -129,38 +134,48 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
                 type="text"
                 value={config.llmModel}
                 onChange={(e) => handleFieldChange('llmModel', e.target.value)}
-                placeholder={config.llmProvider === 'deepgram' ? 'gpt-4o-mini' : 'gpt-4-turbo-preview'}
+                placeholder={isUniversalDeepgram ? 'gpt-4o-mini' : 'gpt-4-turbo-preview'}
               />
             </div>
 
-            <div className="setting-row">
-              <label>LLM API Key</label>
-              <div className="api-key-input">
-                <input
-                  type={showApiKey ? 'text' : 'password'}
-                  value={apiKey}
-                  onChange={(e) => handleApiKeyChange(e.target.value)}
-                  placeholder={isConnected ? 'Server .env or enter key' : 'Enter API key'}
-                />
-                <button type="button" className="toggle-visibility" onClick={toggleApiKeyVisibility}>
-                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                    <circle cx="12" cy="12" r="3" />
-                  </svg>
-                </button>
+            {!isUniversalDeepgram && (
+              <div className="setting-row">
+                <label>LLM API Key</label>
+                <div className="api-key-input">
+                  <input
+                    type={showApiKey ? 'text' : 'password'}
+                    value={apiKey}
+                    onChange={(e) => handleApiKeyChange(e.target.value)}
+                    placeholder={isConnected ? 'Server .env or enter key' : 'Enter API key'}
+                  />
+                  <button
+                    type="button"
+                    className="toggle-visibility"
+                    onClick={() => setShowApiKey((prev) => !prev)}
+                  >
+                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                      <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                      <circle cx="12" cy="12" r="3" />
+                    </svg>
+                  </button>
+                </div>
               </div>
-            </div>
+            )}
 
             <div className="setting-row">
-              <label>Deepgram Key</label>
+              <label>{isUniversalDeepgram ? 'Universal Key' : 'Deepgram Key'}</label>
               <div className="api-key-input">
                 <input
                   type={showDeepgramKey ? 'text' : 'password'}
                   value={deepgramApiKey}
-                  onChange={(e) => handleDeepgramKeyChange(e.target.value)}
-                  placeholder={isConnected ? 'Server DEEPGRAM_API_KEY or enter key' : 'Enter Deepgram API key'}
+                  onChange={(e) => handleUniversalDeepgramKeyChange(e.target.value)}
+                  placeholder={isConnected ? 'Server DEEPGRAM_API_KEY or enter universal key' : 'Enter Deepgram API key'}
                 />
-                <button type="button" className="toggle-visibility" onClick={toggleDeepgramKeyVisibility}>
+                <button
+                  type="button"
+                  className="toggle-visibility"
+                  onClick={() => setShowDeepgramKey((prev) => !prev)}
+                >
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                     <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                     <circle cx="12" cy="12" r="3" />
@@ -182,7 +197,7 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
             <div className="setting-row">
               <label>STT Provider</label>
               <select
-                value={config.sttProvider || 'browser'}
+                value={config.sttProvider || 'deepgram'}
                 onChange={(e) => handleFieldChange('sttProvider', e.target.value as STTProvider)}
               >
                 <option value="deepgram">Deepgram (Nova)</option>
@@ -203,7 +218,7 @@ export function SettingsPanel({ config, onChange, onClose, onTestConnection, isC
             <div className="setting-row">
               <label>TTS Provider</label>
               <select
-                value={config.ttsProvider || 'browser'}
+                value={config.ttsProvider || 'deepgram'}
                 onChange={(e) => handleFieldChange('ttsProvider', e.target.value as TTSProvider)}
               >
                 <option value="deepgram">Deepgram (Aura)</option>

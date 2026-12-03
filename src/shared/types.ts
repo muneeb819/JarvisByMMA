@@ -59,11 +59,11 @@ export interface JarvisConfig {
 
 export const DEFAULT_CONFIG: JarvisConfig = {
   language: 'en-US',
-  llmProvider: 'openai',
-  llmModel: 'gpt-4-turbo-preview',
-  sttProvider: 'browser',
+  llmProvider: 'deepgram',
+  llmModel: 'gpt-4o-mini',
+  sttProvider: 'deepgram',
   sttModel: 'nova-3',
-  ttsProvider: 'browser',
+  ttsProvider: 'deepgram',
   ttsModel: 'aura-2-thalia-en',
   systemPrompt: `You are JARVIS, a highly intelligent AI assistant. You are helpful, concise, and slightly witty. 
 You can control smart home devices, answer questions, run automation tasks, and have natural conversations.

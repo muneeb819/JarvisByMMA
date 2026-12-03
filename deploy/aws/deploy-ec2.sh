@@ -98,7 +98,12 @@ set_env "NODE_ENV" "production"
 set_env "ALLOWED_ORIGINS" "${ALLOWED_ORIGINS:-http://${DOMAIN},https://${DOMAIN},http://3.26.177.58}"
 if [ -n "${OPENAI_API_KEY:-}" ]; then set_env "OPENAI_API_KEY" "$OPENAI_API_KEY"; fi
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then set_env "ANTHROPIC_API_KEY" "$ANTHROPIC_API_KEY"; fi
-if [ -n "${DEEPGRAM_API_KEY:-}" ]; then set_env "DEEPGRAM_API_KEY" "$DEEPGRAM_API_KEY"; fi
+if [ -n "${DEEPGRAM_API_KEY:-}" ]; then
+  set_env "DEEPGRAM_API_KEY" "$DEEPGRAM_API_KEY"
+  # Remove placeholder OpenAI/Anthropic values if present so Deepgram acts as universal key
+  sed -i '/^OPENAI_API_KEY=sk-\(\.\.\.\|your-openai-key\)$/d' .env
+  sed -i '/^ANTHROPIC_API_KEY=sk-ant-\.\.\.$/d' .env
+fi
 if [ -n "${DEEPGRAM_LLM_MODEL:-}" ]; then set_env "DEEPGRAM_LLM_MODEL" "$DEEPGRAM_LLM_MODEL"; fi
 if [ -n "${DEEPGRAM_STT_MODEL:-}" ]; then set_env "DEEPGRAM_STT_MODEL" "$DEEPGRAM_STT_MODEL"; fi
 if [ -n "${DEEPGRAM_TTS_MODEL:-}" ]; then set_env "DEEPGRAM_TTS_MODEL" "$DEEPGRAM_TTS_MODEL"; fi

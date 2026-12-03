@@ -88,15 +88,37 @@ function generateId(): string {
   return `${Date.now()}-${randomUUID().slice(0, 8)}`;
 }
 
+const PLACEHOLDER_KEYS = new Set(['sk-...', 'sk-ant-...', 'dg-...', 'sk-your-openai-key', 'your-deepgram-api-key']);
+
+function isRealKey(val: string | undefined): val is string {
+  if (!val) return false;
+  const trimmed = val.trim();
+  return trimmed.length > 0 && !PLACEHOLDER_KEYS.has(trimmed);
+}
+
 function getInitialConfig(): JarvisConfig {
   const base: JarvisConfig = { ...DEFAULT_CONFIG };
-  if (process.env.DEEPGRAM_API_KEY && !process.env.OPENAI_API_KEY && !process.env.ANTHROPIC_API_KEY) {
+  const hasDeepgram = isRealKey(process.env.DEEPGRAM_API_KEY);
+  const hasOpenAI = isRealKey(process.env.OPENAI_API_KEY);
+  const hasAnthropic = isRealKey(process.env.ANTHROPIC_API_KEY);
+
+  if (hasDeepgram || (!hasOpenAI && !hasAnthropic)) {
     base.llmProvider = 'deepgram';
     base.llmModel = process.env.DEEPGRAM_LLM_MODEL || 'gpt-4o-mini';
     base.sttProvider = 'deepgram';
     base.sttModel = process.env.DEEPGRAM_STT_MODEL || 'nova-3';
     base.ttsProvider = 'deepgram';
     base.ttsModel = process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
+  } else if (hasOpenAI) {
+    base.llmProvider = 'openai';
+    base.llmModel = 'gpt-4-turbo-preview';
+    base.sttProvider = 'browser';
+    base.ttsProvider = 'browser';
+  } else if (hasAnthropic) {
+    base.llmProvider = 'anthropic';
+    base.llmModel = 'claude-3-5-sonnet-20241022';
+    base.sttProvider = 'browser';
+    base.ttsProvider = 'browser';
   }
   return base;
 }
@@ -148,7 +170,10 @@ function buildContextMessages(
 }
 
 function resolveDeepgramApiKey(config?: JarvisConfig, headerKey?: string): string | undefined {
-  return headerKey || config?.deepgramApiKey || config?.apiKey || process.env.DEEPGRAM_API_KEY;
+  for (const candidate of [headerKey, config?.deepgramApiKey, config?.apiKey, process.env.DEEPGRAM_API_KEY]) {
+    if (isRealKey(candidate)) return candidate.trim();
+  }
+  return undefined;
 }
 
 interface LLMResult {
@@ -186,7 +211,11 @@ async function callOpenAI(
   config: JarvisConfig,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<LLMResult> {
-  const apiKey = config.apiKey || process.env.OPENAI_API_KEY;
+  const apiKey = isRealKey(config.apiKey)
+    ? config.apiKey.trim()
+    : isRealKey(process.env.OPENAI_API_KEY)
+      ? process.env.OPENAI_API_KEY.trim()
+      : undefined;
   if (!apiKey) {
     return { text: 'OpenAI API key not configured. Please add it in Settings or .env file.', ok: false };
   }
@@ -219,7 +248,11 @@ async function callAnthropic(
   config: JarvisConfig,
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>
 ): Promise<LLMResult> {
-  const apiKey = config.apiKey || process.env.ANTHROPIC_API_KEY;
+  const apiKey = isRealKey(config.apiKey)
+    ? config.apiKey.trim()
+    : isRealKey(process.env.ANTHROPIC_API_KEY)
+      ? process.env.ANTHROPIC_API_KEY.trim()
+      : undefined;
   if (!apiKey) {
     return { text: 'Anthropic API key not configured. Please add it in Settings or .env file.', ok: false };
   }
@@ -341,10 +374,7 @@ async function callDeepgramLLM(
   const systemPrompt = messages.find((m) => m.role === 'system')?.content || config.systemPrompt;
   const userMessage = messages[messages.length - 1]?.content || '';
   const priorMessages = messages.slice(1, -1);
-  const thinkModel =
-    config.llmModel && config.llmModel !== DEFAULT_CONFIG.llmModel
-      ? config.llmModel
-      : process.env.DEEPGRAM_LLM_MODEL || 'gpt-4o-mini';
+  const thinkModel = config.llmModel || process.env.DEEPGRAM_LLM_MODEL || 'gpt-4o-mini';
   const thinkProviderType = inferDeepgramThinkProvider(thinkModel);
   const sttModel = config.sttModel || process.env.DEEPGRAM_STT_MODEL || 'nova-3';
   const ttsModel = config.ttsModel || config.voice || process.env.DEEPGRAM_TTS_MODEL || 'aura-2-thalia-en';
