@@ -51,14 +51,8 @@ elif command -v dnf >/dev/null 2>&1; then
   fi
   sudo systemctl enable --now docker
   sudo usermod -aG docker "$USER" || true
-  if ! sudo docker compose version >/dev/null 2>&1; then
-    sudo mkdir -p /usr/local/lib/docker/cli-plugins
-    sudo curl -fsSL "https://github.com/docker/compose/releases/latest/download/docker-compose-linux-$(uname -m)" \
-      -o /usr/local/lib/docker/cli-plugins/docker-compose
-    sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
-  fi
 else
-  echo "Unsupported package manager. Install git, docker, docker compose, and nginx manually." >&2
+  echo "Unsupported package manager. Install git, docker, and nginx manually." >&2
   exit 1
 fi
 
@@ -145,18 +139,30 @@ server {
 }
 "
 
-# Remove stock default server configs that conflict on port 80 / default_server
+# Remove stock default server configs that conflict on port 80
 sudo rm -f /etc/nginx/sites-enabled/default /etc/nginx/conf.d/default.conf
-if [ -f /etc/nginx/nginx.conf ] && grep -q 'default_server' /etc/nginx/nginx.conf; then
+if [ -f /etc/nginx/nginx.conf ] && grep -Eq '^\s*listen\s+(\[::\]:)?80\b' /etc/nginx/nginx.conf; then
   sudo cp -n /etc/nginx/nginx.conf /etc/nginx/nginx.conf.bak || true
-  sudo python3 -c "
+  sudo python3 - <<'PY'
 import pathlib, re
 p = pathlib.Path('/etc/nginx/nginx.conf')
 txt = p.read_text()
-# Remove stock server { ... default_server ... } block in nginx.conf if present
-txt2 = re.sub(r'\n\s*server\s*\{[^}]*default_server[\s\S]*?\n\s*\}', '', txt, count=1)
-p.write_text(txt2)
-" 2>/dev/null || true
+m = re.search(r'(?m)^[ \t]*server\s*\{', txt)
+if m:
+    start = m.start()
+    depth = 0
+    end = start
+    for i in range(m.end() - 1, len(txt)):
+        if txt[i] == '{':
+            depth += 1
+        elif txt[i] == '}':
+            depth -= 1
+            if depth == 0:
+                end = i + 1
+                break
+    if depth == 0:
+        p.write_text(txt[:start] + txt[end:])
+PY
 fi
 
 if [ -d /etc/nginx/sites-available ]; then
