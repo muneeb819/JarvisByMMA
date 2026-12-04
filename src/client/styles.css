@@ -155,8 +155,78 @@ code, pre, .mono {
   transition: all 0.2s ease;
 }
 
-.settings-btn:hover {
+.settings-btn:hover,
+.settings-btn.active {
   background: var(--accent-dim);
+  color: var(--accent);
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+
+.settings-btn svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* Command Input Bar */
+.command-input-bar {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.command-input-bar input {
+  flex: 1;
+  padding: 0.75rem 1rem;
+  border: 1px solid var(--glass-border);
+  background: var(--glass);
+  color: var(--fg-primary);
+  border-radius: 10px;
+  font-family: inherit;
+  font-size: 0.9375rem;
+  backdrop-filter: blur(20px);
+}
+
+.command-input-bar input:focus {
+  outline: none;
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-dim);
+}
+
+.command-input-bar button {
+  padding: 0.75rem 1.25rem;
+  border: 1px solid var(--accent);
+  background: var(--accent-dim);
+  color: var(--accent);
+  border-radius: 10px;
+  font-family: inherit;
+  font-weight: 600;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.command-input-bar button:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--bg-primary);
+}
+
+.command-input-bar button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.setting-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+}
+
+.test-status {
+  font-size: 0.8125rem;
   color: var(--accent);
 }
 
@@ -257,6 +327,18 @@ code, pre, .mono {
   overflow: hidden;
   text-overflow: ellipsis;
   max-width: 280px;
+}
+
+.mic-error-banner {
+  padding: 0.5rem 0.75rem;
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid var(--danger);
+  border-radius: 8px;
+  color: #fca5a5;
+  font-size: 0.75rem;
+  text-align: center;
+  max-width: 260px;
+  line-height: 1.4;
 }
 
 .transcript-prefix {

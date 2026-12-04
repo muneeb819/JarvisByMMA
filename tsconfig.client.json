@@ -18,9 +18,9 @@
       "@/*": ["src/*"],
       "@shared/*": ["src/shared/*"]
     },
-    "types": ["node", "dom"],
+    "types": [],
     "composite": false,
-    "outDir": "./dist/client",
+    "outDir": "./dist-client",
     "rootDir": "./src"
   },
   "include": ["src/client/**/*", "src/shared/**/*", "src/global.d.ts"],
